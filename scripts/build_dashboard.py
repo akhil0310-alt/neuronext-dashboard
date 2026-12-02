@@ -377,7 +377,7 @@ def build(combined, year):
         k["yday"] = day_block(yday_groups[key], yday)
         return {"key": key, "label": label, "months": months, "kpis": k,
                 "has_refunds": has_refunds, "skus": sku_list(skus, order, names), "cost": cost,
-                "daily": daily_list(daily), "inventory": inv, "notes": notes}
+                "daily": daily_list(daily), "notes": notes}
 
     az_notes = [
         "Revenue, fees, refunds, storage and reimbursements come from the Amazon Selling Partner API (orders and settlement events).",
@@ -394,15 +394,12 @@ def build(combined, year):
     ov_notes = [
         "Amazon and Noon added together. Cost of goods is identical on both channels; selling prices differ by channel.",
         "Refunds are Amazon only; Noon does not report them.",
-        "Warehouse ageing and costing apply to the whole company and are shown once, under Warehouse.",
+        "Stock, cost and ageing are company-wide (the warehouse is shared) and are shown once, in the Inventory report under Overall.",
     ]
     channels = {
-        "overall": channel("overall", "Overall", o_months, o_sku, ov_cost, merge_daily(a_daily, n_daily),
-                           inventory_block(ov.get("inventory", []), names, cost_order, "overall", merge_daily(a_daily, n_daily), as_of_dt.date()), True, ov_notes),
-        "amazon": channel("amazon", "Amazon", a_months, a_sku, az_cost, a_daily,
-                          inventory_block(az.get("inventory", []), names, cost_order, "amazon", a_daily, as_of_dt.date()), True, az_notes),
-        "noon": channel("noon", "Noon", n_months, n_sku, noon_cost, n_daily,
-                        inventory_block(nn.get("inventory", []), names, cost_order, "noon", n_daily, as_of_dt.date()), False, noon_notes),
+        "overall": channel("overall", "Overall", o_months, o_sku, ov_cost, merge_daily(a_daily, n_daily), None, True, ov_notes),
+        "amazon": channel("amazon", "Amazon", a_months, a_sku, az_cost, a_daily, None, True, az_notes),
+        "noon": channel("noon", "Noon", n_months, n_sku, noon_cost, n_daily, None, False, noon_notes),
     }
 
     ageing = []
@@ -417,6 +414,57 @@ def build(combined, year):
     ageing_order = {s: i for i, s in enumerate(cost_order)}
     ageing.sort(key=lambda r: ageing_order.get(r["sku"], 999))
     ageing_tot = az.get("inventory_ageing_totals", {})
+
+    # ---- ONE inventory report (replaces the per-channel Stock & reorder tables, the Warehouse tab's ageing,
+    # weighted-average-cost and batch tables, the Noon FBN ageing card and the stock cost columns) ----
+    ledger_by = {r["sku"]: r for r in ledger_rows(az.get("cost_ledger", []), names)}
+    age_by = {r["sku"]: r for r in ageing}
+    az_inv_by = {r["sku"]: r for r in az.get("inventory", [])}
+    ov_cost_by = {r["sku"]: r for r in ov_cost}
+    fbn_by, fbn_unmapped = {}, []
+    for r in nn.get("fbn_held_stock", []):
+        entry = {"condition": r["condition"], "snapshot": r["snapshot_date"], "qty": r["gross_quantity"], "buckets": r["buckets"]}
+        if r.get("amazon_sku"):
+            fbn_by.setdefault(r["amazon_sku"], []).append(entry)
+        else:
+            fbn_unmapped.append({**entry, "partner_sku": r["partner_sku"]})
+    # demand = units ORDERED in the last 30 days (order date, cancelled/undeliverable excluded) across Amazon + Noon;
+    # order date is used because settlement-based daily sales lag by days and would understate recent demand
+    cutoff = (as_of_dt.date() - datetime.timedelta(days=REORDER_WINDOW_DAYS)).isoformat()
+    sold30 = {}
+    for o in all_orders:
+        if o["t"][:10] > cutoff and o["status"] not in EXCLUDED_STATUSES and o["sku"]:
+            sold30[o["sku"]] = sold30.get(o["sku"], 0) + o["units"]
+    inventory_report = []
+    for r in ov.get("inventory", []):
+        sku = r["sku"]
+        led, age = ledger_by.get(sku), age_by.get(sku)
+        total = r.get("total_inv", 0)
+        landed = led["wac"] if led else (ov_cost_by.get(sku) or {}).get("landed")
+        sold = sold30.get(sku, 0)
+        per_day = sold / REORDER_WINDOW_DAYS
+        reorder_point = per_day * REORDER_COVER_DAYS
+        if not (total or sold or (age and age["units"])):
+            continue
+        a_row = az_inv_by.get(sku, {})
+        inventory_report.append({
+            "sku": sku, "name": names.get(sku, sku),
+            "az": r.get("az_inv", 0), "az_inbound": a_row.get("inbound", 0), "az_unf": a_row.get("unfulfillable", 0),
+            "noon": r.get("noon_inv", 0), "wh": r.get("wh_inv", 0), "total": total,
+            "landed": landed, "stock_value": round(total * landed, 2) if landed is not None else None,
+            "age": ({"units": age["units"], "marked_down": age["marked_down"], "marked_value": age["marked_value"],
+                     "provision": age["provision"], "buckets": age["buckets"]} if age else None),
+            "age_gap": bool(age and age["units"] != r.get("wh_inv", 0)),
+            "sold": sold, "per_day": round(per_day, 3),
+            "cover_days": round(total / per_day, 1) if per_day else None,
+            "reorder_qty": max(0, round(reorder_point - total)) if per_day else 0,
+            "needs_reorder": bool(per_day and total <= reorder_point),
+            "cost": ({"last_batch": led["last_batch"], "days_since": led["days_since"], "uae_qty": led["uae_qty"],
+                      "uae_cost": led["uae_cost"], "uk_qty": led["uk_qty"], "uk_cost": led["uk_cost"],
+                      "batches": led["batches"]} if led else None),
+            "fbn": fbn_by.get(sku, []),
+        })
+    inventory_report.sort(key=lambda r: -(r["stock_value"] or 0))
 
     az_only = {
         "returns": [{"sku": r["sku"], "name": names.get(r["sku"], r["sku"]), "total": r["total_returns"],
@@ -442,20 +490,16 @@ def build(combined, year):
         },
         "channels": channels,
         "orders": all_orders,
+        "inventory_report": inventory_report,
+        "inventory_notes": {"fbn_unmapped": fbn_unmapped, "fbn_buckets": list(fbn_by[next(iter(fbn_by))][0]["buckets"].keys()) if fbn_by else []},
         "warehouse": {
-            "ageing": ageing, "ageing_buckets": list((ageing_tot.get("buckets") or {}).keys()) or
+            "ageing_buckets": list((ageing_tot.get("buckets") or {}).keys()) or
             (list(ageing[0]["buckets"].keys()) if ageing else []),
             "ageing_provision": AGEING_PROVISION,
             "ageing_totals": {"units": ageing_tot.get("total_units", 0), "value": ageing_tot.get("total_value", 0),
                               "marked_value": round(sum(r["marked_value"] for r in ageing), 2),
                               "provision": round(sum(r["provision"] for r in ageing), 2),
                               "buckets": ageing_tot.get("buckets", {})},
-            "ledger": ledger_rows(az.get("cost_ledger", []), names),
-            "noon_fbn": {"rows": [{"sku": r["sku"], "partner_sku": r["partner_sku"], "amazon_sku": r.get("amazon_sku"),
-                                   "name": names.get(r.get("amazon_sku"), r["partner_sku"]),
-                                   "condition": r["condition"], "snapshot": r["snapshot_date"], "qty": r["gross_quantity"],
-                                   "buckets": r["buckets"]} for r in nn.get("fbn_held_stock", [])],
-                         "totals": nn.get("fbn_held_stock_totals", {})},
         },
         "amazon_only": az_only,
     }
