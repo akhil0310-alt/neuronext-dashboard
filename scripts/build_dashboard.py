@@ -65,13 +65,16 @@ def add_parts(a, b):
     return {k: r2(a.get(k, 0) + b.get(k, 0)) for k in set(a) | set(b)}
 
 
-def month_row(month, gross=0.0, refunds=0.0, fees=0.0, ad=0.0, cogs=0.0, orders=0, units=0, parts=None, recovered=0.0):
+def month_row(month, gross=0.0, refunds=0.0, fees=0.0, ad=0.0, cogs=0.0, orders=0, units=0, parts=None, recovered=0.0, refunds_sellable=0.0):
     net_proceeds = gross + refunds + fees + ad
     return {"month": month, "gross": r2(gross), "refunds": r2(refunds), "fees": r2(fees), "ad": r2(ad),
             "net_proceeds": r2(net_proceeds), "cogs": r2(cogs), "net_profit": r2(net_proceeds - cogs),
             # cost of goods already taken back out of `cogs` for units returned in sellable condition
             # (Amazon only); gross_cogs = cogs before that reversal
             "recovered": r2(recovered), "gross_cogs": r2(cogs + recovered),
+            # refunds split: sellable returns (unit goes back to stock, cost reversed -> belongs in net
+            # revenue) vs non-sellable (damaged / defective: cost stays, a genuine P&L loss)
+            "refunds_sellable": r2(refunds_sellable), "refunds_nonsell": r2(refunds - refunds_sellable),
             "orders": orders, "units": units, "parts": parts or {}}
 
 
@@ -85,7 +88,8 @@ def amazon_months(az, axis):
             continue
         out.append(month_row(mo, m["gross_revenue"], m["refunds"], m["other_costs"], m["ad_spend"], m["cogs"],
                              m["orders"], m["units"], fee_parts(m["cost_breakdown"], AZ_PARTS),
-                             recovered=m.get("cogs_reversed_sellable", 0.0)))
+                             recovered=m.get("cogs_reversed_sellable", 0.0),
+                             refunds_sellable=m.get("refunds_sellable", 0.0)))
     return out
 
 
@@ -108,7 +112,8 @@ def overall_months(a_rows, n_rows):
     for a, n in zip(a_rows, n_rows):
         row = month_row(a["month"], a["gross"] + n["gross"], a["refunds"] + n["refunds"], a["fees"] + n["fees"],
                         a["ad"] + n["ad"], a["cogs"] + n["cogs"], a["orders"] + n["orders"], a["units"] + n["units"],
-                        add_parts(a["parts"], n["parts"]), recovered=a["recovered"] + n["recovered"])
+                        add_parts(a["parts"], n["parts"]), recovered=a["recovered"] + n["recovered"],
+                        refunds_sellable=a["refunds_sellable"] + n["refunds_sellable"])
         row["split"] = {"gross_amazon": a["gross"], "gross_noon": n["gross"],
                         "net_profit_amazon": a["net_profit"], "net_profit_noon": n["net_profit"],
                         "units_amazon": a["units"], "units_noon": n["units"]}
@@ -376,7 +381,7 @@ def build(combined, year):
 
     az_notes = [
         "Revenue, fees, refunds, storage and reimbursements come from the Amazon Selling Partner API (orders and settlement events).",
-        "The P&L Refunds line is the net hit: refunds paid less the cost of units that came back in sellable condition (those units return to stock). Cost of goods is shown before that recovery. The waterfall and Net proceeds use the cash refunds, which tie to the settlement statements.",
+        "Refunds on units that came back in sellable condition come off revenue (net revenue) and their cost is reversed out of cost of goods; refunds on damaged or defective units keep their cost, so they are a separate P&L line. The memo line is the cash figure that ties to the settlement statements.",
         "Ad spend is the advertising fee charged in settlements. It is allocated to products by revenue share; per-campaign ad data is not connected.",
         "Cost of goods uses the company-wide weighted-average landed cost.",
     ]

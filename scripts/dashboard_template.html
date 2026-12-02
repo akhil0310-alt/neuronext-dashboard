@@ -152,8 +152,8 @@ td.pc{background:var(--pct-bg)}
 td.dim{color:var(--muted)}
 .tgl{border:0;background:transparent;cursor:pointer;color:var(--ink2);padding:0 6px 0 0;font-size:11px}
 table.pl tr[data-g]{display:none}
-table.pl.open-fees tr[data-g=fees],table.pl.open-gross tr[data-g=gross],table.pl.open-profit tr[data-g=profit],table.pl.open-ref tr[data-g=ref]{display:table-row}
-table.pl.open-fees .tgl-fees::before,table.pl.open-gross .tgl-gross::before,table.pl.open-profit .tgl-profit::before,table.pl.open-ref .tgl-ref::before{content:"▾ "}
+table.pl.open-fees tr[data-g=fees],table.pl.open-gross tr[data-g=gross],table.pl.open-profit tr[data-g=profit],table.pl.open-cogs tr[data-g=cogs]{display:table-row}
+table.pl.open-fees .tgl-fees::before,table.pl.open-gross .tgl-gross::before,table.pl.open-profit .tgl-profit::before,table.pl.open-cogs .tgl-cogs::before{content:"▾ "}
 .tgl::before{content:"▸ "}
 .mix{display:inline-flex;width:90px;height:8px;border-radius:4px;overflow:hidden;gap:2px;vertical-align:middle}
 .mix i{display:block;height:100%}
@@ -340,14 +340,15 @@ function wireYday(c){
 /* ---------- bridge ---------- */
 function bridgeSteps(c){
   const ms = c.months, S = k => sum(ms, m => m[k]);
-  const gross = S("gross"), refunds = S("refunds"), fees = S("fees"), ad = S("ad"), cogs = S("cogs"), rec = S("recovered");
+  const gross = S("gross"), refunds = S("refunds"), fees = S("fees"), ad = S("ad"), cogs = S("cogs");
+  const sell = S("refunds_sellable"), non = S("refunds_nonsell");
   const np = gross + refunds + fees + ad, prof = np - cogs;
   const steps = [{l:"Gross revenue", v:gross, t:1, kind:"tot"}];
-  if (c.has_refunds) steps.push({l:"Refunds paid", v:refunds});
+  if (c.has_refunds){
+    steps.push({l:"Sellable returns (cost reversed)", v:sell}, {l:"Non-sellable refunds", v:non});
+  }
   steps.push({l:"Fees & other costs", v:fees}, {l:"Ad spend", v:ad}, {l:"Net proceeds", v:np, t:1, kind:"tot"});
-  steps.push({l: rec > 0.5 ? "Cost of goods (before returns)" : "Cost of goods", v: -(cogs + rec)});
-  if (rec > 0.5) steps.push({l:"Cost recovered on sellable returns", v:rec});
-  steps.push({l:"Net profit", v:prof, t:1, kind:"fin"});
+  steps.push({l:"Cost of goods", v:-cogs}, {l:"Net profit", v:prof, t:1, kind:"fin"});
   let run = 0;
   steps.forEach(s => { if (s.t){ s.lo = Math.min(0, s.v); s.hi = Math.max(0, s.v); run = s.v; } else { const a = run, b = run + s.v; s.lo = Math.min(a, b); s.hi = Math.max(a, b); s.from = a; s.to = b; run = b; } });
   return {steps, gross};
@@ -398,20 +399,25 @@ function plTable(c){
     addRow("Amazon", m => m.split.gross_amazon, {cls:"sub", g:"gross"});
     addRow("Noon", m => m.split.gross_noon, {cls:"sub", g:"gross"});
   }
-  // Refunds: the genuine P&L hit = refunds paid less the cost of sellable returns taken back into stock
+  // Refunds on units that came back sellable come off revenue (and their cost is reversed in cost of goods)
   if (c.has_refunds){
-    addRow("Refunds (net of cost recovered)", m => m.refunds + m.recovered, {tgl: hasRec ? "ref" : null});
-    if (hasRec){
-      addRow("Refunds paid", m => m.refunds, {cls:"sub", g:"ref"});
-      addRow("Cost recovered on sellable returns", m => m.recovered, {cls:"sub", g:"ref"});
-    }
+    addRow("Sellable returns (cost reversed)", m => m.refunds_sellable);
+    addRow("Net revenue", m => m.gross + m.refunds_sellable, {cls:"strong sep"});
   }
+  addRow("Cost of goods" + (hasRec ? " (net of returns reversed)" : ""), m => -m.cogs, {tgl: hasRec ? "cogs" : null});
+  if (hasRec){
+    addRow("Cost of goods sold", m => -m.gross_cogs, {cls:"sub", g:"cogs"});
+    addRow("Cost reversed on sellable returns", m => m.recovered, {cls:"sub", g:"cogs"});
+  }
+  addRow("Gross margin", m => m.gross + m.refunds_sellable - m.cogs, {cls:"tot"});
+  addRow("Gross margin (of net revenue)", m => (m.gross + m.refunds_sellable) ? (m.gross + m.refunds_sellable - m.cogs) / (m.gross + m.refunds_sellable) * 100 : null, {cls:"meta", pct:true, gm:true});
+  // Refunds on damaged / defective units: cost is NOT reversed, so this is a genuine P&L loss
+  if (c.has_refunds) addRow("Non-sellable returns (damages)", m => m.refunds_nonsell);
   addRow("Fees & other costs", m => m.fees, {tgl:"fees"});
   META.fee_components.forEach(fc => {
     if (ms.some(m => Math.abs(m.parts[fc.key] || 0) > 0.004)) addRow(fc.label, m => m.parts[fc.key] || 0, {cls:"sub", g:"fees"});
   });
   addRow("Ad spend", m => m.ad);
-  addRow("Cost of goods" + (hasRec ? " (before returns recovery)" : ""), m => -m.gross_cogs);
   addRow("Net profit", m => m.net_profit, {cls:"tot", color:true, tgl: c.key === "overall" ? "profit" : null});
   if (c.key === "overall"){
     addRow("Amazon", m => m.split.net_profit_amazon, {cls:"sub", g:"profit", color:true});
@@ -424,7 +430,9 @@ function plTable(c){
   const body = rows.map(r => {
     const vals = ms.map(m => r.f(m));
     let y;
-    if (r.pct) y = tot("gross") ? tot("net_profit") / tot("gross") * 100 : null; else y = sum(vals, v => v || 0);
+    if (r.gm){ const nr = tot("gross") + tot("refunds_sellable"); y = nr ? (nr - tot("cogs")) / nr * 100 : null; }
+    else if (r.pct) y = tot("gross") ? tot("net_profit") / tot("gross") * 100 : null;
+    else y = sum(vals, v => v || 0);
     const label = r.tgl ? `<button class="tgl tgl-${r.tgl}" data-tgl="${r.tgl}" aria-label="Show detail"></button>${r.label}` : r.label;
     const td = v => `<td class="${r.color ? cls(v) : r.pct ? pcCls(v) : ""}">${fmt(r, v)}</td>`;
     return `<tr class="${r.cls || ""}" ${r.g ? `data-g="${r.g}"` : ""}><td>${label}</td>${vals.map(td).join("")}${td(y).replace("<td", '<td style="font-weight:600"')}</tr>`;
@@ -451,7 +459,7 @@ function viewOverview(c){
     `<section class="card"><div class="card-head"><div><h2>Net profit by month</h2><p class="sub">After refunds, fees, ad spend and cost of goods</p></div></div>${hasLoss ? `<div class="legend"><span><i style="background:var(--pos)"></i>Profit</span><span><i style="background:var(--loss)"></i>Loss (below zero line)</span></div>` : ""}${chartBlock("profChart", profO)}</section>` +
     `</div>` +
     `<section class="card"><div class="card-head"><div><h2>Where the revenue goes</h2><p class="sub">Year to date, AED and % of gross revenue. Hover a bar for detail.</p></div></div><div class="legend"><span><i style="background:var(--pos)"></i>Income</span><span><i style="background:var(--cost)"></i>Expense</span><span><i style="background:var(--crit)"></i>Loss</span></div>${bridge(c)}</section>` +
-    `<section class="card"><div class="card-head"><div><h2>Monthly P&amp;L</h2><p class="sub">AED. Costs shown as negatives. ${c.key === "overall" ? "Use ▸ to split by channel, refund or cost type. Refunds are the net hit (refunds paid less cost recovered); the cash figure is in the memo line." : "Use ▸ to see the refund and cost breakdown. Refunds are the net hit; the cash figure is in the memo line."}</p></div></div>${plTable(c)}</section>` +
+    `<section class="card"><div class="card-head"><div><h2>Monthly P&amp;L</h2><p class="sub">AED. Costs shown as negatives. ${c.key === "overall" ? "Use ▸ to split by channel, cost of goods or cost type. Sellable returns come off revenue with their cost reversed; non-sellable returns are a cost. The memo line is the cash figure." : "Use ▸ to see the cost breakdown. Sellable returns come off revenue with their cost reversed; non-sellable returns are a cost. The memo line is the cash figure."}</p></div></div>${plTable(c)}</section>` +
     `<section class="card note"><h2>About these numbers</h2><ul>${c.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></section>`;
   return {html, after(){ wireYday(c); mountChart("revChart", revO); mountChart("profChart", profO); const bel = $("#bridgeChart"); if (bel){ const d = () => waterfallChart(bel, c); d(); charts.push(d); } }};
 }
