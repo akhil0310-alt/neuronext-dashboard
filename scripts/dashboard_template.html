@@ -152,8 +152,8 @@ td.pc{background:var(--pct-bg)}
 td.dim{color:var(--muted)}
 .tgl{border:0;background:transparent;cursor:pointer;color:var(--ink2);padding:0 6px 0 0;font-size:11px}
 table.pl tr[data-g]{display:none}
-table.pl.open-fees tr[data-g=fees],table.pl.open-gross tr[data-g=gross],table.pl.open-profit tr[data-g=profit]{display:table-row}
-table.pl.open-fees .tgl-fees::before,table.pl.open-gross .tgl-gross::before,table.pl.open-profit .tgl-profit::before{content:"▾ "}
+table.pl.open-fees tr[data-g=fees],table.pl.open-gross tr[data-g=gross],table.pl.open-profit tr[data-g=profit],table.pl.open-ref tr[data-g=ref]{display:table-row}
+table.pl.open-fees .tgl-fees::before,table.pl.open-gross .tgl-gross::before,table.pl.open-profit .tgl-profit::before,table.pl.open-ref .tgl-ref::before{content:"▾ "}
 .tgl::before{content:"▸ "}
 .mix{display:inline-flex;width:90px;height:8px;border-radius:4px;overflow:hidden;gap:2px;vertical-align:middle}
 .mix i{display:block;height:100%}
@@ -340,11 +340,14 @@ function wireYday(c){
 /* ---------- bridge ---------- */
 function bridgeSteps(c){
   const ms = c.months, S = k => sum(ms, m => m[k]);
-  const gross = S("gross"), refunds = S("refunds"), fees = S("fees"), ad = S("ad"), cogs = S("cogs");
+  const gross = S("gross"), refunds = S("refunds"), fees = S("fees"), ad = S("ad"), cogs = S("cogs"), rec = S("recovered");
   const np = gross + refunds + fees + ad, prof = np - cogs;
   const steps = [{l:"Gross revenue", v:gross, t:1, kind:"tot"}];
-  if (c.has_refunds) steps.push({l:"Refunds", v:refunds});
-  steps.push({l:"Fees & other costs", v:fees}, {l:"Ad spend", v:ad}, {l:"Net proceeds", v:np, t:1, kind:"tot"}, {l:"Cost of goods", v:-cogs}, {l:"Net profit", v:prof, t:1, kind:"fin"});
+  if (c.has_refunds) steps.push({l:"Refunds paid", v:refunds});
+  steps.push({l:"Fees & other costs", v:fees}, {l:"Ad spend", v:ad}, {l:"Net proceeds", v:np, t:1, kind:"tot"});
+  steps.push({l: rec > 0.5 ? "Cost of goods (before returns)" : "Cost of goods", v: -(cogs + rec)});
+  if (rec > 0.5) steps.push({l:"Cost recovered on sellable returns", v:rec});
+  steps.push({l:"Net profit", v:prof, t:1, kind:"fin"});
   let run = 0;
   steps.forEach(s => { if (s.t){ s.lo = Math.min(0, s.v); s.hi = Math.max(0, s.v); run = s.v; } else { const a = run, b = run + s.v; s.lo = Math.min(a, b); s.hi = Math.max(a, b); s.from = a; s.to = b; run = b; } });
   return {steps, gross};
@@ -360,11 +363,11 @@ function waterfallChart(el, c){
   let g = `<line class="base" x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}"/>`, bars = "", hits = "";
   steps.forEach((s, i) => {
     const cx = L + slot * i + slot / 2, x = cx - bw / 2, y1 = Y(s.hi), y0 = Y(s.lo), h = Math.max(2, y0 - y1);
-    const kind = s.kind === "fin" ? (s.v < 0 ? "f-lossbar" : "f-good") : s.kind === "tot" ? (i === 0 ? "f-good" : "f-goodmid") : "f-cost";
+    const kind = s.kind === "fin" ? (s.v < 0 ? "f-lossbar" : "f-good") : s.kind === "tot" ? (i === 0 ? "f-good" : "f-goodmid") : (s.v > 0 ? "f-goodmid" : "f-cost");
     bars += `<rect class="${kind}" x="${x}" y="${y1}" width="${bw}" height="${h}" rx="4"/>`;
     if (i < n - 1){ const lvl = s.t ? s.v : s.to; g += `<line class="conn" x1="${x + bw}" x2="${x + slot}" y1="${Y(lvl)}" y2="${Y(lvl)}"/>`; }
     const ty = y1 - 18;
-    bars += `<text class="wv" x="${cx}" y="${ty}" text-anchor="middle">${num(s.v)}</text><text class="wp" x="${cx}" y="${ty + 13}" text-anchor="middle">${gross ? pct(s.v / gross * 100) : ""}</text>`;
+    bars += `<text class="wv" x="${cx}" y="${ty}" text-anchor="middle">${!s.t && s.v > 0 ? "+" : ""}${num(s.v)}</text><text class="wp" x="${cx}" y="${ty + 13}" text-anchor="middle">${gross ? pct(s.v / gross * 100) : ""}</text>`;
     const words = s.l.split(" "); const lines = []; let cur = "";
     words.forEach(w => { if ((cur + " " + w).trim().length > 12 && cur){ lines.push(cur); cur = w; } else cur = (cur + " " + w).trim(); }); lines.push(cur);
     g += lines.map((ln, k) => `<text class="xl ${s.t ? "xb" : ""}" x="${cx}" y="${H - 30 + k * 13}" text-anchor="middle">${esc(ln)}</text>`).join("");
@@ -387,7 +390,7 @@ function plTable(c){
   const ms = c.months, tot = k => sum(ms, m => m[k]);
   const rows = [];
   const addRow = (label, f, o) => rows.push(Object.assign({label, f}, o || {}));
-  const ytdOf = f => ({ytd: true, f});
+  const hasRec = ms.some(m => Math.abs(m.recovered) > 0.004);
   addRow("Orders", m => m.orders, {cls:"meta", int:true});
   addRow("Units", m => m.units, {cls:"meta", int:true});
   addRow("Gross revenue", m => m.gross, {cls:"strong sep", tgl: c.key === "overall" ? "gross" : null});
@@ -395,20 +398,27 @@ function plTable(c){
     addRow("Amazon", m => m.split.gross_amazon, {cls:"sub", g:"gross"});
     addRow("Noon", m => m.split.gross_noon, {cls:"sub", g:"gross"});
   }
-  if (c.has_refunds) addRow("Refunds", m => m.refunds);
+  // Refunds: the genuine P&L hit = refunds paid less the cost of sellable returns taken back into stock
+  if (c.has_refunds){
+    addRow("Refunds (net of cost recovered)", m => m.refunds + m.recovered, {tgl: hasRec ? "ref" : null});
+    if (hasRec){
+      addRow("Refunds paid", m => m.refunds, {cls:"sub", g:"ref"});
+      addRow("Cost recovered on sellable returns", m => m.recovered, {cls:"sub", g:"ref"});
+    }
+  }
   addRow("Fees & other costs", m => m.fees, {tgl:"fees"});
   META.fee_components.forEach(fc => {
     if (ms.some(m => Math.abs(m.parts[fc.key] || 0) > 0.004)) addRow(fc.label, m => m.parts[fc.key] || 0, {cls:"sub", g:"fees"});
   });
   addRow("Ad spend", m => m.ad);
-  addRow("Net proceeds", m => m.net_proceeds, {cls:"tot"});
-  addRow("Cost of goods", m => -m.cogs);
+  addRow("Cost of goods" + (hasRec ? " (before returns recovery)" : ""), m => -m.gross_cogs);
   addRow("Net profit", m => m.net_profit, {cls:"tot", color:true, tgl: c.key === "overall" ? "profit" : null});
   if (c.key === "overall"){
     addRow("Amazon", m => m.split.net_profit_amazon, {cls:"sub", g:"profit", color:true});
     addRow("Noon", m => m.split.net_profit_noon, {cls:"sub", g:"profit", color:true});
   }
   addRow("Net margin (of gross revenue)", m => m.gross ? m.net_profit / m.gross * 100 : null, {cls:"meta", pct:true});
+  addRow("Memo: net proceeds (cash, ties to settlement)", m => m.net_proceeds, {cls:"meta sep"});
   const fmt = (r, v) => v == null ? "—" : r.pct ? pct(v) : r.int ? (v ? num(v) : "—") : cell(v);
   const head = `<tr><th>AED</th>${ms.map(m => `<th>${mshort(m.month)}</th>`).join("")}<th>YTD</th></tr>`;
   const body = rows.map(r => {
@@ -441,7 +451,7 @@ function viewOverview(c){
     `<section class="card"><div class="card-head"><div><h2>Net profit by month</h2><p class="sub">After refunds, fees, ad spend and cost of goods</p></div></div>${hasLoss ? `<div class="legend"><span><i style="background:var(--pos)"></i>Profit</span><span><i style="background:var(--loss)"></i>Loss (below zero line)</span></div>` : ""}${chartBlock("profChart", profO)}</section>` +
     `</div>` +
     `<section class="card"><div class="card-head"><div><h2>Where the revenue goes</h2><p class="sub">Year to date, AED and % of gross revenue. Hover a bar for detail.</p></div></div><div class="legend"><span><i style="background:var(--pos)"></i>Income</span><span><i style="background:var(--cost)"></i>Expense</span><span><i style="background:var(--crit)"></i>Loss</span></div>${bridge(c)}</section>` +
-    `<section class="card"><div class="card-head"><div><h2>Monthly P&amp;L</h2><p class="sub">AED. Costs shown as negatives. ${c.key === "overall" ? "Use ▸ to split by channel or cost type." : "Use ▸ to see the cost breakdown."}</p></div></div>${plTable(c)}</section>` +
+    `<section class="card"><div class="card-head"><div><h2>Monthly P&amp;L</h2><p class="sub">AED. Costs shown as negatives. ${c.key === "overall" ? "Use ▸ to split by channel, refund or cost type. Refunds are the net hit (refunds paid less cost recovered); the cash figure is in the memo line." : "Use ▸ to see the refund and cost breakdown. Refunds are the net hit; the cash figure is in the memo line."}</p></div></div>${plTable(c)}</section>` +
     `<section class="card note"><h2>About these numbers</h2><ul>${c.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></section>`;
   return {html, after(){ wireYday(c); mountChart("revChart", revO); mountChart("profChart", profO); const bel = $("#bridgeChart"); if (bel){ const d = () => waterfallChart(bel, c); d(); charts.push(d); } }};
 }
