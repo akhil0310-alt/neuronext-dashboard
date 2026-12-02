@@ -241,7 +241,7 @@ function colPath(x, y, w, h, r, top){
   return top ? `M${x},${y+h}V${y+r}Q${x},${y} ${x+r},${y}H${x+w-r}Q${x+w},${y} ${x+w},${y+r}V${y+h}Z`
              : `M${x},${y}V${y+h-r}Q${x},${y+h} ${x+r},${y+h}H${x+w-r}Q${x+w},${y+h} ${x+w},${y+h-r}V${y}Z`;
 }
-/* opts: months[], series[{label, cls, values[]}], stacked, signed, labelLast */
+/* opts: months[], series[{label, cls, values[]}], stacked, signed, labelAll */
 function columnChart(el, o){
   const W = Math.max(280, el.clientWidth || 560), H = 230, L = 42, R = 6, T = 16, B = 26;
   const n = o.months.length;
@@ -276,10 +276,16 @@ function columnChart(el, o){
     }
     hits += `<rect data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H-T-B}" fill="transparent"/>`;
   });
-  if (o.labelLast){
-    let li = -1; totals.forEach((t, i) => { if (o.series.some(s => s.values[i])) li = i; });
-    if (li >= 0){ const v = o.stacked ? totals[li] : o.series[0].values[li]; const cx = L + slot * li + slot / 2;
-      lbl = `<text class="lbl" x="${Math.min(cx, W - 22)}" y="${(v >= 0 ? Y(v) - 6 : Y(v) + 14)}" text-anchor="middle">${compact(v)}</text>`; }
+  if (o.labelAll){
+    // a value above (or, for a loss, below) every bar; on narrow screens every other month, always incl. the last
+    const every = slot < 30 ? 2 : 1, lastI = o.months.length - 1;
+    o.months.forEach((m, i) => {
+      if (!o.series.some(s => s.values[i])) return;
+      if (i % every !== 0 && i !== lastI) return;
+      if (i !== lastI && every === 2 && i === lastI - 1) return;
+      const v = o.stacked ? totals[i] : o.series[0].values[i], cx = L + slot * i + slot / 2;
+      lbl += `<text class="lbl" x="${Math.min(cx, W - 14)}" y="${(v >= 0 ? Y(v) - 6 : Y(v) + 14)}" text-anchor="middle">${compact(v)}</text>`;
+    });
   }
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.aria)}">${g}${bars}${lbl}${hits}</svg>`;
   el.querySelectorAll("rect[data-i]").forEach(r => {
@@ -421,13 +427,13 @@ function viewOverview(c){
   const accCls = c.key === "amazon" ? "f-amz" : c.key === "noon" ? "f-noon" : "f-neutral";
   const months = c.months.map(m => m.month);
   const revO = c.key === "overall"
-    ? {months, stacked:true, labelLast:true, aria:"Gross revenue by month, Amazon and Noon",
+    ? {months, stacked:true, labelAll:true, aria:"Gross revenue by month, Amazon and Noon",
        series:[{label:"Amazon", cls:"f-amz", values:c.months.map(m => m.split.gross_amazon)}, {label:"Noon", cls:"f-noon", values:c.months.map(m => m.split.gross_noon)}],
        tip:i => [{label:"Amazon", sw:"var(--amz)", value:aed(c.months[i].split.gross_amazon)}, {label:"Noon", sw:"var(--noon)", value:aed(c.months[i].split.gross_noon)}, {label:"Total", value:aed(c.months[i].gross)}]}
-    : {months, stacked:false, labelLast:true, aria:"Gross revenue by month", series:[{label:"Gross revenue", cls:accCls, values:c.months.map(m => m.gross)}],
+    : {months, stacked:false, labelAll:true, aria:"Gross revenue by month", series:[{label:"Gross revenue", cls:accCls, values:c.months.map(m => m.gross)}],
        tip:i => [{label:"Gross revenue", sw:accent(c), value:aed(c.months[i].gross)}, {label:"Orders", value:num(c.months[i].orders)}, {label:"Units", value:num(c.months[i].units)}]};
   const hasLoss = c.months.some(m => m.net_profit < 0);
-  const profO = {months, stacked:false, labelLast:true, aria:"Net profit by month", series:[{label:"Net profit", cls:"f-good", values:c.months.map(m => m.net_profit)}],
+  const profO = {months, stacked:false, labelAll:true, aria:"Net profit by month", series:[{label:"Net profit", cls:"f-good", values:c.months.map(m => m.net_profit)}],
     tip:i => { const m = c.months[i]; const t = [{label:"Net profit", value:aed(m.net_profit)}]; if (c.key === "overall") t.push({label:"Amazon", sw:"var(--amz)", value:aed(m.split.net_profit_amazon)}, {label:"Noon", sw:"var(--noon)", value:aed(m.split.net_profit_noon)}); t.push({label:"Net proceeds", value:aed(m.net_proceeds)}, {label:"Cost of goods", value:aed(-m.cogs)}); return t; }};
   const html = kpiStrip(c) +
     `<div class="grid2">` +
