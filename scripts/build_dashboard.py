@@ -192,6 +192,34 @@ def cost_rows(table, names, order):
     return out
 
 
+def current_prices(orders):
+    """sku -> {price per unit, date} from the most recent order that is not cancelled / undeliverable and has a
+    price. A settled price is preferred over an estimated one (Noon prices unsettled orders from the latest
+    settled sale, so the two agree anyway). `orders` must be newest first."""
+    best, fallback = {}, {}
+    for o in orders:
+        if o["status"] in EXCLUDED_STATUSES or not o["price"] or not o["units"] or not o["sku"]:
+            continue
+        entry = {"price": round(o["price"] / o["units"], 2), "date": o["t"][:10]}
+        target = fallback if o["est"] else best
+        target.setdefault(o["sku"], entry)
+    return {**fallback, **best}
+
+
+def add_current_price(rows, prices_by_channel):
+    """Attach the current selling price (and the margin at it) to cost rows. prices_by_channel is
+    {"": prices} for a single channel, or {"az": prices, "noon": prices} for Overall."""
+    for r in rows:
+        for key, prices in prices_by_channel.items():
+            cp = prices.get(r["sku"])
+            suffix = f"_{key}" if key else ""
+            r["cur" + suffix] = cp["price"] if cp else None
+            r["cur_date" + suffix] = cp["date"] if cp else None
+            r["margin_cur" + suffix] = (round((cp["price"] - r["landed"]) / cp["price"] * 100, 1)
+                                        if cp and r["landed"] is not None else None)
+    return rows
+
+
 REORDER_WINDOW_DAYS = 30   # sales window behind per-day, cover and reorder
 REORDER_COVER_DAYS = 90    # reorder when stock is at or below this many days of sales
 
@@ -371,6 +399,10 @@ def build(combined, year):
     az_cost = cost_rows(az["cost_table"], names, cost_order)
     noon_cost = cost_rows(nn["cost_table"], names, cost_order)
     ov_cost = cost_rows(ov["cost_table"], names, cost_order)
+    cur_az, cur_noon = current_prices(az_orders), current_prices(noon_orders)
+    add_current_price(az_cost, {"": cur_az})
+    add_current_price(noon_cost, {"": cur_noon})
+    add_current_price(ov_cost, {"az": cur_az, "noon": cur_noon})
 
     def channel(key, label, months, skus, cost, daily, inv, has_refunds, notes):
         k = kpis(months, days, as_of_dt)
